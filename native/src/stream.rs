@@ -10,16 +10,16 @@ const CHUNK_LIMIT: usize = 64 * 1024;
 
 #[derive(uniffi::Object)]
 pub struct NativeStream {
-    send: Mutex<SendStream>,
-    recv: Mutex<RecvStream>,
+    send: Mutex<Option<SendStream>>,
+    recv: Mutex<Option<RecvStream>>,
     cancelled: CancellationToken,
 }
 
 impl NativeStream {
     pub(crate) fn new((send, recv): (SendStream, RecvStream)) -> Arc<Self> {
         Arc::new(Self {
-            send: Mutex::new(send),
-            recv: Mutex::new(recv),
+            send: Mutex::new(Some(send)),
+            recv: Mutex::new(Some(recv)),
             cancelled: CancellationToken::new(),
         })
     }
@@ -36,8 +36,9 @@ impl NativeStream {
             biased;
             _ = self.cancelled.cancelled() => Err(BridgeError::Closed),
             result = async {
-                self.recv.lock().await.read_chunk(limit).await
-            } => result.map(|chunk| chunk.map(|c| c.to_vec())).map_err(transport),
+                self.recv.lock().await.as_mut().ok_or(BridgeError::Closed)?.read_chunk(limit).await
+                    .map(|chunk| chunk.map(|c| c.to_vec())).map_err(transport)
+            } => result,
         }
     }
 
@@ -48,7 +49,9 @@ impl NativeStream {
         tokio::select! {
             biased;
             _ = self.cancelled.cancelled() => Err(BridgeError::Closed),
-            result = async { self.send.lock().await.write_all(&bytes).await } => result.map_err(transport),
+            result = async {
+                self.send.lock().await.as_mut().ok_or(BridgeError::Closed)?.write_all(&bytes).await.map_err(transport)
+            } => result,
         }
     }
 
@@ -56,14 +59,20 @@ impl NativeStream {
         tokio::select! {
             biased;
             _ = self.cancelled.cancelled() => Err(BridgeError::Closed),
-            result = async { self.send.lock().await.finish() } => result.map_err(transport),
+            result = async {
+                self.send.lock().await.as_mut().ok_or(BridgeError::Closed)?.finish().map_err(transport)
+            } => result,
         }
     }
 
     pub async fn cancel(&self) {
         // Wake in-flight operations before acquiring their stream locks.
         self.cancelled.cancel();
-        let _ = self.send.lock().await.reset(0u32.into());
-        let _ = self.recv.lock().await.stop(0u32.into());
+        if let Some(mut send) = self.send.lock().await.take() {
+            let _ = send.reset(0u32.into());
+        }
+        if let Some(mut recv) = self.recv.lock().await.take() {
+            let _ = recv.stop(0u32.into());
+        }
     }
 }

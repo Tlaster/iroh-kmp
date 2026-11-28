@@ -15,6 +15,10 @@ async fn bind(alpn: &[u8], seed: Option<u8>) -> Arc<NativeEndpoint> {
 fn loopback(endpoint: &NativeEndpoint) -> NativeAddress {
     let port = endpoint
         .inner
+        .try_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
         .bound_sockets()
         .into_iter()
         .find(|ip| ip.is_ipv4())
@@ -249,7 +253,7 @@ async fn relay_bootstrap_discovers_a_direct_path() {
         let url = std::env::var("IROH_KMP_TEST_RELAY").unwrap();
         let bind_peer = || NativeEndpoint::bind(ALPN.to_vec(), None, vec![url.clone()]);
         let (a, b) = tokio::try_join!(bind_peer(), bind_peer()).unwrap();
-        b.inner.online().await;
+        b.inner.read().await.as_ref().unwrap().online().await;
         let mut peer = b.current_address();
         peer.ip_addresses.clear();
         assert_eq!(peer.relay_urls.len(), 1);
@@ -268,6 +272,56 @@ async fn relay_bootstrap_discovers_a_direct_path() {
         let incoming = server.accept_bi().await.unwrap();
         assert_eq!(incoming.read(6).await.unwrap().unwrap(), b"direct");
         let ((), ()) = tokio::join!(a.shutdown(), b.shutdown());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_releases_udp_port_while_wrapper_is_retained() {
+    timeout(DEADLINE, async {
+        let endpoint = bind(ALPN, None).await;
+        let peer = bind(ALPN, None).await;
+        let (client, server) = connect(&peer, &endpoint).await;
+        let stream = client.open_bi().await.unwrap();
+        stream.write_chunk(vec![1]).await.unwrap();
+        let retained_stream = server.accept_bi().await.unwrap();
+        assert_eq!(retained_stream.read(1).await.unwrap(), Some(vec![1]));
+        let socket = endpoint
+            .inner
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .unwrap();
+        let attempt = || std::net::UdpSocket::bind(socket);
+        assert_eq!(attempt().unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        let shutdown_and_rebind = async || {
+            endpoint.shutdown().await;
+            drop(attempt().expect("shutdown returned with UDP port still bound"));
+        };
+        let (accept, read, accept_bi, (), (), ()) = tokio::join!(
+            biased;
+            endpoint.accept(),
+            retained_stream.read(1),
+            server.accept_bi(),
+            shutdown_and_rebind(),
+            shutdown_and_rebind(),
+            async { server.close_connection(); },
+        );
+        assert!(matches!(accept, Err(BridgeError::Closed)));
+        assert!(read.is_err());
+        assert!(accept_bi.is_err());
+        shutdown_and_rebind().await;
+        assert!(matches!(endpoint.accept().await, Err(BridgeError::Closed)));
+        assert!(endpoint.current_address().ip_addresses.is_empty());
+        assert!(retained_stream.read(1).await.is_err());
+        assert!(server.open_bi().await.is_err());
+        client.inner.read().await.as_ref().unwrap().closed().await;
+        peer.shutdown().await;
     })
     .await
     .unwrap();

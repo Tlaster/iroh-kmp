@@ -76,7 +76,7 @@ public class IrohEndpoint private constructor(private val native: NativeEndpoint
     /** Completes after the incoming handshake. Check peerId against the application's authorized devices. */
     public suspend fun accept(): IrohConnection = transport { IrohConnection(native.accept()) }
 
-    /** Shuts down the endpoint and its connections. Safe to use from finally during cancellation. */
+    /** Releases sockets, connections and streams. Concurrent calls await the same shutdown. */
     public suspend fun shutdown(): Unit = withContext(NonCancellable) { native.shutdown() }
 }
 
