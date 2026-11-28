@@ -30,6 +30,22 @@ with tempfile.TemporaryDirectory() as tmp:
     for source in Path(tmp).rglob("*.kt"):
         code = source.read_text(encoding="utf-8")
         source.write_text(re.sub(r"^public ", "internal ", code, flags=re.MULTILINE), encoding="utf-8")
+    # A future has already been allocated when uniffiRustCallAsync is entered.
+    # Gobley's stock inner finally is skipped if a cancelled caller never enters IO.
+    for target in ("android", "jvm", "native"):
+        source, = (Path(tmp) / (target + "Main")).rglob("*.kt")
+        code = source.read_text(encoding="utf-8")
+        changes = (
+            ("    return withContext(Dispatchers.IO) {\n        try {\n            do {",
+             "    return try {\n        withContext(Dispatchers.IO) {\n            do {"),
+            ("        } finally {\n            freeFunc(rustFuture)\n        }\n    }",
+             "        }\n    } finally {\n        freeFunc(rustFuture)\n    }"),
+        )
+        for old, new in changes:
+            if code.count(old) != 1:
+                raise SystemExit(f"Review {target} future ownership for this Gobley template")
+            code = code.replace(old, new)
+        source.write_text(code, encoding="utf-8")
     bindings = root / "bindings"
     if bindings.exists():
         shutil.rmtree(bindings)

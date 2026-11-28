@@ -2522,8 +2522,8 @@ internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
     liftFunc: (F) -> T,
     errorHandler: UniffiRustCallStatusErrorHandler<E>
 ): T {
-    return withContext(Dispatchers.IO) {
-        try {
+    return try {
+        withContext(Dispatchers.IO) {
             do {
                 val pollResult = suspendCancellableCoroutine<Byte> { continuation ->
                     val handle = uniffiContinuationHandleMap.insert(continuation)
@@ -2541,9 +2541,9 @@ internal suspend fun<T, F, E: kotlin.Exception> uniffiRustCallAsync(
             return@withContext liftFunc(
                 uniffiRustCallWithError(errorHandler) { status -> completeFunc(rustFuture, status) }
             )
-        } finally {
-            freeFunc(rustFuture)
         }
+    } finally {
+        freeFunc(rustFuture)
     }
 }
 

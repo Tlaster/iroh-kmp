@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import moe.tlaster.iroh.IrohAddress
+import moe.tlaster.iroh.IrohException
 import moe.tlaster.iroh.IrohEndpoint
 import moe.tlaster.iroh.IrohPath
 import moe.tlaster.iroh.IrohStream
@@ -45,6 +46,18 @@ suspend fun exchange() = withTimeout(30_000) {
                 check(outbound.selectedPath.first { it != null } == IrohPath.DIRECT)
                 val payload = ByteArray(135_731) { (it % 251).toByte() }
                 coroutineScope {
+                    val held = outbound.openBi()
+                    held.writeAll(byteArrayOf(17))
+                    val peerHeld = inbound.acceptBi()
+                    check(peerHeld.read(1)?.single() == 17.toByte())
+                    val cancelledRead = launch(start = CoroutineStart.UNDISPATCHED) { held.read(1) }
+                    cancelledRead.cancelAndJoin()
+                    peerHeld.writeAll(byteArrayOf(23))
+                    check(held.read(1)?.single() == 23.toByte())
+                    val blockedRead = async(start = CoroutineStart.UNDISPATCHED) {
+                        runCatching { held.read(1) }.exceptionOrNull()
+                    }
+
                     val echo = launch {
                         repeat(2) {
                             val stream = inbound.acceptBi()
@@ -53,10 +66,16 @@ suspend fun exchange() = withTimeout(30_000) {
                             stream.finishWrite()
                         }
                     }
-                    repeat(2) {
+                    repeat(2) { index ->
                         val stream = outbound.openBi()
                         stream.writeAll(payload)
                         stream.finishWrite()
+                        if (index == 0) {
+                            check(!blockedRead.isCompleted)
+                            held.cancel()
+                            check(blockedRead.await() is IrohException)
+                            peerHeld.cancel()
+                        }
                         stream.expectBytes(payload)
                     }
                     echo.join()

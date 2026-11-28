@@ -81,6 +81,8 @@ jobs:
         env:
           TARGETS: ${{ matrix.targets }}
         run: rustup target add ${TARGETS//,/ }
+      - uses: android-actions/setup-android@v3
+        if: matrix.part == 'android'
       - name: Install Android toolchain
         if: matrix.part == 'android'
         run: sdkmanager "ndk;28.2.13676358" "platforms;android-35"
@@ -99,6 +101,9 @@ jobs:
           tasks=()
           for name in $PUBLICATIONS; do tasks+=("publish${name}PublicationToStageRepository"); done
           ./gradlew --console=plain --max-workers=3 "-PreleaseVersion=$VERSION" "${tasks[@]}"
+      - name: Test native future cleanup on cancellation
+        if: matrix.part == 'linux'
+        run: ./gradlew --max-workers=3 jvmTest
       - name: Resolve and test from an independent project
         env:
           TESTS: ${{ matrix.test }}

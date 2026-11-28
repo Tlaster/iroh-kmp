@@ -91,6 +91,7 @@ kotlin {
                 implementation("org.jetbrains.kotlinx:atomicfu:0.29.0")
             }
         }
+        jvmTest.dependencies { implementation(kotlin("test")) }
         jvmMain {
             kotlin.srcDir("bindings/jvmMain/kotlin")
             val fullBundle = providers.gradleProperty("desktopNativeDir").orNull
@@ -103,7 +104,10 @@ kotlin {
         }
         androidMain {
             kotlin.srcDir("bindings/androidMain/kotlin")
-            dependencies { implementation("net.java.dev.jna:jna:5.18.1@aar") }
+            dependencies {
+                implementation("net.java.dev.jna:jna:5.18.1@aar")
+                implementation("androidx.annotation:annotation:1.9.1")
+            }
         }
     }
 }
