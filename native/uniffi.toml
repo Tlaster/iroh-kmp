@@ -1,0 +1,5 @@
+package_name = "moe.tlaster.iroh.internal"
+cdylib_name = "iroh_kmp_ffi"
+kotlin_multiplatform = true
+kotlin_targets = ["jvm", "android", "native"]
+generate_immutable_records = true
