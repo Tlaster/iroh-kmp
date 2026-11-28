@@ -81,11 +81,12 @@ jobs:
         env:
           TARGETS: ${{ matrix.targets }}
         run: rustup target add ${TARGETS//,/ }
-      - uses: android-actions/setup-android@v3
-        if: matrix.part == 'android'
       - name: Install Android toolchain
         if: matrix.part == 'android'
-        run: sdkmanager "ndk;28.2.13676358" "platforms;android-35"
+        run: |
+          android_tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          echo "$android_tools" >> "$GITHUB_PATH"
+          "$android_tools/sdkmanager" "ndk;28.2.13676358" "platforms;android-35"
       - name: Verify native protocol and generated sources
         if: matrix.part == 'linux'
         run: |

@@ -132,7 +132,8 @@ def main():
     stage(build / archive, out / archive)
     # cinterop embeds the archive. The directory and search path are local to the
     # producer; the consumer only needs the public system link flags in the KLIB.
-    definition = f'staticLibraries = {archive}\nlibraryPaths = "{out.as_posix()}"\n'
+    search_path = Path(os.path.relpath(out, ROOT)).as_posix()
+    definition = f'staticLibraries = {archive}\nlibraryPaths = "{search_path}"\n'
     (out / "iroh.def").write_text(definition + "linkerOpts = " + " ".join(flags) + "\n")
     if jna_path:
         jna_dir = out / "jna" / jna_path
