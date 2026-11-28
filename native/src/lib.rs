@@ -17,6 +17,12 @@ mod android;
 mod stream;
 use stream::NativeStream;
 
+// Kotlin/Native distributes this static library inside its cinterop KLIB.
+#[cfg(not(target_os = "android"))]
+#[used]
+static THIRD_PARTY_NOTICES: &[u8] =
+    include_bytes!("../../notices/iroh-kmp/THIRD-PARTY-NOTICES.txt");
+
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

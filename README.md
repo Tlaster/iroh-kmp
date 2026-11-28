@@ -95,6 +95,14 @@ binary. CI builds the release JVM JAR with all four desktop binaries. Kotlin/Nat
 consumers receive the static Rust archive inside their cinterop KLIB. Applications
 consume the published artifacts without installing Rust.
 
+When redistributing the native binaries, include the third-party notices. The JVM
+JAR contains `META-INF/iroh-kmp/THIRD-PARTY-NOTICES.txt` and the AAR contains
+`assets/iroh-kmp/THIRD-PARTY-NOTICES.txt`. Kotlin/Native embeds the same text in the static
+archive inside its cinterop KLIB. Every Maven coordinate also publishes a
+`notices` classifier JAR with an extractable copy.
+Regenerate the notices with `python3 tools/generate-notices.py` after changing
+the locked dependencies, Rust toolchain, or target list.
+
 When changing the Rust FFI, regenerate and commit `bindings/`. Gobley is the
 generic UniFFI code generator. All iroh-specific bridge code lives in `native/`.
 CI regenerates bindings and checks for drift.

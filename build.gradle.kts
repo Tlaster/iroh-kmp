@@ -28,7 +28,7 @@ abstract class BuildRust : DefaultTask() {
 
 val rustProfile = providers.gradleProperty("irohProfile").orElse("release")
 val rustSources = files(fileTree("native") { include("Cargo.toml", "Cargo.lock", "src/**") },
-    "rust-toolchain.toml", "tools/build-native.py")
+    "rust-toolchain.toml", "tools/build-native.py", "notices/iroh-kmp/THIRD-PARTY-NOTICES.txt")
 fun rustBuild(name: String) = tasks.register<BuildRust>("buildRust" + name.replaceFirstChar { it.uppercase() }) {
     platform.set(name)
     profile.set(rustProfile)
@@ -57,6 +57,7 @@ kotlin {
         namespace = "moe.tlaster.iroh"
         compileSdk = 35
         minSdk = 26
+        androidResources.enable = true
         compilerOptions.jvmTarget.set(JvmTarget.JVM_11)
         optimization.consumerKeepRules.apply {
             publish = true
@@ -114,10 +115,18 @@ kotlin {
 
 extensions.configure<KotlinMultiplatformAndroidComponentsExtension> {
     onVariants { variant ->
+        variant.sources.assets?.addStaticSourceDirectory("notices")
         variant.sources.jniLibs?.addGeneratedSourceDirectory(androidRust, BuildRust::output)
     }
 }
 
+tasks.named<Jar>("jvmJar") {
+    from("notices") { into("META-INF") }
+}
+val noticesJar = tasks.register<Jar>("noticesJar") {
+    archiveClassifier.set("notices")
+    from("notices") { into("META-INF") }
+}
 val referenceJar = tasks.register<Jar>("referenceJar") {
     archiveClassifier.set("javadoc")
     from("README.md", "LICENSE")
@@ -131,6 +140,7 @@ publishing {
     }
     publications.withType<MavenPublication>().configureEach {
         artifact(referenceJar)
+        artifact(noticesJar)
         pom {
             name.set("iroh-kmp")
             description.set("Kotlin Multiplatform bindings for the iroh peer-to-peer transport")

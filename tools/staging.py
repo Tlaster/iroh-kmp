@@ -28,6 +28,10 @@ ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
 ARTIFACT_EXTENSIONS = {".jar", ".klib", ".aar", ".module", ".pom"}
 
 
+def is_publication_artifact(path):
+    return path.suffix in ARTIFACT_EXTENSIONS or path.name.endswith("-kotlin-tooling-metadata.json")
+
+
 def coordinate(target, version):
     return GROUP / (f"{NAME}-{target}" if target else NAME) / version
 
@@ -43,7 +47,7 @@ def export(part, version):
     dest = BUILD / "part" / part
     for target in PARTS[part]:
         folder = coordinate(target, version)
-        artifacts = [p for p in (BUILD / "maven" / folder).iterdir() if p.suffix in ARTIFACT_EXTENSIONS]
+        artifacts = [p for p in (BUILD / "maven" / folder).iterdir() if is_publication_artifact(p)]
         if not artifacts:
             raise ValueError(f"Missing {folder}")
         for artifact in artifacts:
@@ -63,6 +67,15 @@ def merge(parts):
                 copy_new(file, BUILD / file.relative_to(source))
 
 
+NOTICES = ROOT / "notices/iroh-kmp/THIRD-PARTY-NOTICES.txt"
+
+
+def validate_notices(archive, member):
+    with zipfile.ZipFile(archive) as zipped:
+        if zipped.read(member) != NOTICES.read_bytes():
+            raise ValueError(f"Outdated third-party notices in {archive}")
+
+
 def validate(version):
     maven = BUILD / "maven"
     resolved = set()
@@ -74,6 +87,14 @@ def validate(version):
         for suffix in (".pom", ".module", "-sources.jar", "-javadoc.jar", f".{ext}"):
             if not (folder / (stem + suffix)).is_file():
                 raise ValueError(f"Missing {folder / (stem + suffix)}")
+        notice = "iroh-kmp/THIRD-PARTY-NOTICES.txt"
+        validate_notices(folder / f"{stem}-notices.jar", "META-INF/" + notice)
+        if target == "jvm":
+            validate_notices(folder / f"{stem}.jar", "META-INF/" + notice)
+        if target == "android":
+            validate_notices(folder / f"{stem}.aar", "assets/" + notice)
+        if not target:
+            json.loads((folder / f"{stem}-kotlin-tooling-metadata.json").read_text())
         metadata = json.loads((folder / f"{stem}.module").read_text())
         for variant in metadata["variants"]:
             for item in variant.get("files", []):
@@ -89,8 +110,9 @@ def validate(version):
                     resolved.add(external["module"])
         if target in NATIVES:
             with zipfile.ZipFile(folder / f"{stem}-cinterop-iroh.klib") as klib:
-                if not any(p.endswith("/libiroh_kmp_ffi.a") for p in klib.namelist()):
-                    raise ValueError(f"Missing Rust static library in {target}")
+                archives = [p for p in klib.namelist() if p.endswith("/libiroh_kmp_ffi.a")]
+                if len(archives) != 1 or NOTICES.read_bytes() not in klib.read(archives[0]):
+                    raise ValueError(f"Missing Rust archive or embedded third-party notices in {target}")
         if target in ("jvm", "android"):
             with zipfile.ZipFile(folder / f"{stem}.{ext}") as archive:
                 required = JNA.values() if target == "jvm" else (

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from staging import ARTIFACT_EXTENSIONS, BUILD, validate
+from staging import BUILD, is_publication_artifact, validate
 
 
 def main(version):
@@ -29,7 +29,7 @@ def main(version):
             subprocess.run(gpg + ["--import"], input=key, check=True)
             with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as bundle:
                 for file in sorted(maven.rglob("*")):
-                    if file.parent.name != version or file.suffix not in ARTIFACT_EXTENSIONS:
+                    if file.parent.name != version or not is_publication_artifact(file):
                         continue
                     name = file.relative_to(maven).as_posix()
                     data = file.read_bytes()
