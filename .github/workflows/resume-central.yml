@@ -1,0 +1,22 @@
+name: Resume Central deployment status
+on:
+  workflow_dispatch:
+    inputs:
+      deployment:
+        description: Existing Central deployment UUID
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  status:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          CENTRAL_DEPLOYMENT_ID: ${{ inputs.deployment }}
+          OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
+          OSSRH_PASSWORD: ${{ secrets.OSSRH_PASSWORD }}
+        run: tools/publish-central.sh deployment

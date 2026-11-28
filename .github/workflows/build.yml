@@ -1,0 +1,203 @@
+name: Build and verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.version.outputs.value }}
+    steps:
+      - id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.0-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
+
+  platform:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: apple
+            os: macos-15
+            targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+            publish: MacosArm64 MacosX64 IosArm64 IosSimulatorArm64 IosX64 Jvm
+            test: macosArm64Test jvmTest linkDebugTestMacosX64 linkDebugTestIosArm64 linkDebugTestIosX64 linkDebugTestIosSimulatorArm64
+          - part: linux
+            os: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+            publish: LinuxX64 Jvm
+            test: linuxX64Test jvmTest
+          - part: windows
+            os: windows-2025
+            targets: x86_64-pc-windows-gnu
+            publish: MingwX64 Jvm
+            test: mingwX64Test jvmTest
+          - part: android
+            os: ubuntu-24.04
+            targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+            publish: Android
+            test: assembleAndroidDeviceTest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: msys2/setup-msys2@v2
+        if: matrix.part == 'windows'
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+          update: false
+      - name: Select MinGW toolchain
+        if: matrix.part == 'windows'
+        shell: pwsh
+        run: |
+          $prefix = msys2 -c "cygpath -w /mingw64/bin"
+          $prefix.Trim() >> $env:GITHUB_PATH
+      - name: Install Rust targets
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: rustup target add ${TARGETS//,/ }
+      - name: Install Android toolchain
+        if: matrix.part == 'android'
+        run: sdkmanager "ndk;28.2.13676358" "platforms;android-35"
+      - name: Verify native protocol and generated sources
+        if: matrix.part == 'linux'
+        run: |
+          cargo test --locked --manifest-path native/Cargo.toml
+          cargo install --locked --git https://github.com/gobley/gobley --tag v0.3.7 gobley-uniffi-bindgen
+          python3 tools/generate-bindings.py
+          git diff --exit-code -- bindings
+          test -z "$(git ls-files --others --exclude-standard -- bindings)"
+      - name: Publish to a local Maven repository
+        env:
+          PUBLICATIONS: KotlinMultiplatform ${{ matrix.publish }}
+        run: |
+          tasks=()
+          for name in $PUBLICATIONS; do tasks+=("publish${name}PublicationToStageRepository"); done
+          ./gradlew --console=plain --max-workers=3 "-PreleaseVersion=$VERSION" "${tasks[@]}"
+      - name: Resolve and test from an independent project
+        env:
+          TESTS: ${{ matrix.test }}
+        run: ./gradlew --console=plain --max-workers=3 -p verification "-PreleaseVersion=$VERSION" $TESTS
+      - name: Run iOS simulator binary
+        if: matrix.part == 'apple'
+        run: |
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for runtime,devices in reversed(list(json.load(sys.stdin)["devices"].items())) if ".iOS-" in runtime for d in devices if d["name"].startswith("iPhone")))' )"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl spawn "$device" "$PWD/verification/build/bin/iosSimulatorArm64/debugTest/test.kexe"
+      - name: Enable KVM
+        if: matrix.part == 'android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: matrix.part == 'android'
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: ./gradlew --max-workers=3 -p verification -PreleaseVersion=$VERSION connectedAndroidDeviceTest
+      - name: Collect publications and JVM shared libraries
+        env:
+          PART: ${{ matrix.part }}
+        run: python tools/staging.py export "$PART" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: build/part/${{ matrix.part }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 1
+
+  assemble:
+    needs: [version, platform]
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: build/parts
+      - name: Assemble all desktop binaries and verify every Maven variant
+        run: |
+          python3 tools/staging.py merge build/parts
+          ./gradlew --max-workers=3 "-PreleaseVersion=$VERSION" -PdesktopNativeDir=build/desktop publishJvmPublicationToStageRepository
+          python3 tools/staging.py validate "$VERSION"
+          ./gradlew -p verification "-PreleaseVersion=$VERSION" jvmTest
+      - name: Exercise signing with a disposable key
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          gpg --batch --passphrase '' --quick-gen-key 'iroh-kmp build test' ed25519 sign 1d
+          export SIGNING_KEY_ID="$(gpg --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')"
+          export SIGNING_KEY="$(gpg --batch --export-secret-keys "$SIGNING_KEY_ID" | base64 -w0)"
+          export SIGNING_PASSWORD=''
+          python3 tools/central-bundle.py "$VERSION"
+          directory="moe/tlaster/iroh-kmp/$VERSION"
+          pom="iroh-kmp-$VERSION.pom"
+          unzip -p build/central-bundle.zip "$directory/$pom.asc" > "$RUNNER_TEMP/test.asc"
+          gpg --verify "$RUNNER_TEMP/test.asc" "build/maven/$directory/$pom"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: verified-maven
+          path: build/maven
+          if-no-files-found: error
+          retention-days: 3
+
+  central:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, assemble]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-maven
+          path: build/maven
+      - name: Sign verified files
+        env:
+          VERSION: ${{ needs.version.outputs.value }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: python3 tools/central-bundle.py "$VERSION"
+      - name: Upload once and wait for publication
+        env:
+          VERSION: ${{ needs.version.outputs.value }}
+          OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
+          OSSRH_PASSWORD: ${{ secrets.OSSRH_PASSWORD }}
+        run: tools/publish-central.sh "$VERSION"
